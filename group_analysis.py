@@ -211,6 +211,8 @@ class Settings:
     reference: str = ""                          # entry key of the reference; "" = first entry of the first experimental group
     min_subjects_per_voxel: int = 2              # 0 = all subjects of the group
     atlas_template: str = ""
+    map_vmin: float | None = None                # colour scale of the quick look (%); None = 0
+    map_vmax: float | None = None                # None = automatic (same for all group maps)
 
     def to_json(self, path: Path) -> None:
         Path(path).write_text(json.dumps(asdict(self), indent=1))
@@ -660,9 +662,10 @@ def run_maps(cfg: Settings, entries: list[Entry]) -> Path | None:
     return out_dir
 
 
-def show_group_maps(out_dir: Path, n_slices: int = 8, vmax: float | None = None) -> None:
-    """Quick look in the notebook: each group mean map (positive values) on the reference structural image, coronal slices with
-    data. For figures use fsleyes."""
+def show_group_maps(out_dir: Path, n_slices: int = 8, vmin: float | None = None, vmax: float | None = None) -> None:
+    """Quick look in the notebook: each group mean map on the reference structural image, coronal slices with data. One colour scale
+    for all group maps: `vmin` (default 0; values at or below it are not shown) to `vmax` (default: the 99th percentile of the
+    positive values of all group maps, rounded up). For figures use fsleyes."""
     out_dir = Path(out_dir)
     maps = sorted(p for p in out_dir.glob("*_scm_inj_centered.nii.gz") if "_minus_" not in p.name)
     struct_file = out_dir / "reference_struct.nii.gz"
@@ -670,6 +673,15 @@ def show_group_maps(out_dir: Path, n_slices: int = 8, vmax: float | None = None)
         print("[WARN] No group maps to show.")
         return
     under = np.asarray(nib.load(str(struct_file)).dataobj, dtype=np.float32).squeeze() if struct_file.exists() else None
+    low = float(vmin) if vmin is not None else 0.0
+    if vmax is not None:
+        top = float(vmax)
+    else:
+        positive = np.concatenate([d[d > 0] for d in (np.asarray(nib.load(str(p)).dataobj, dtype=np.float32) for p in maps)])
+        top = float(np.ceil(np.percentile(positive, 99))) if positive.size else 1.0
+    if top <= low:
+        raise ValueError(f"The colour max ({top:g}) must be larger than the min ({low:g}).")
+    print(f"Colour scale of the quick look: {low:g} to {top:g} % (values at or below {low:g} are not shown)")
     for path in maps:
         img = nib.load(str(path))
         data = np.asarray(img.dataobj, dtype=np.float32).squeeze()
@@ -678,19 +690,15 @@ def show_group_maps(out_dir: Path, n_slices: int = 8, vmax: float | None = None)
         if not len(with_data):
             continue
         shown = np.unique(np.linspace(with_data.min(), with_data.max(), min(n_slices, len(with_data))).round().astype(int))
-        if vmax:
-            top = float(vmax)
-        else:
-            top = float(np.ceil(np.percentile(data[data > 0], 99))) if (data > 0).any() else 1.0
         fig, axes = plt.subplots(1, len(shown), figsize=(2.2 * len(shown), 2.6), squeeze=False)
         for ax, k in zip(axes[0], shown):
             m = np.take(data, k, axis=slice_axis).T
             if under is not None and under.shape == data.shape:
                 ax.imshow(np.take(under, k, axis=slice_axis).T, cmap="gray", origin="lower",
                           vmax=np.percentile(under[under > 0], 99.5) if (under > 0).any() else None)
-            ax.imshow(np.ma.masked_less_equal(m, 0), cmap="afmhot", origin="lower", vmin=0, vmax=top)
+            ax.imshow(np.ma.masked_less_equal(m, low), cmap="afmhot", origin="lower", vmin=low, vmax=top)
             ax.set_title(f"slice {k}", fontsize=8)
             ax.axis("off")
-        fig.suptitle(f"{path.name} (0-{top:g} %; L/R as in the reference)", fontsize=10)
+        fig.suptitle(f"{path.name} ({low:g}-{top:g} %; L/R as in the reference)", fontsize=10)
         fig.tight_layout()
         plt.show()

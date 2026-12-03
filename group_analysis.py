@@ -211,7 +211,7 @@ class Settings:
     reference: str = ""                          # entry key of the reference; "" = first entry of the first experimental group
     min_subjects_per_voxel: int = 2              # 0 = all subjects of the group
     atlas_template: str = ""
-    map_vmin: float | None = None                # colour scale of the quick look (%); None = 0
+    map_vmin: float | None = None                # colour scale of the map figures (%); None = 0
     map_vmax: float | None = None                # None = automatic (same for all group maps)
 
     def to_json(self, path: Path) -> None:
@@ -662,43 +662,108 @@ def run_maps(cfg: Settings, entries: list[Entry]) -> Path | None:
     return out_dir
 
 
-def show_group_maps(out_dir: Path, n_slices: int = 8, vmin: float | None = None, vmax: float | None = None) -> None:
-    """Quick look in the notebook: each group mean map on the reference structural image, coronal slices with data. One colour scale
-    for all group maps: `vmin` (default 0; values at or below it are not shown) to `vmax` (default: the 99th percentile of the
-    positive values of all group maps, rounded up). For figures use fsleyes."""
+def scm_display_args(background_file, map_file, vmin, vmax) -> list[str]:
+    """fsleyes overlay arguments (as in mol_fMRI_v5.8): background in grey (2nd-99.5th percentile of its non-zero voxels), map in
+    blackbody from vmin to vmax. vmin None (automatic): the scale starts at 0 and only voxels > 0 are drawn. vmin given: voxels below
+    vmin are not drawn (as when the minimum is set in fsleyes). Values above vmax are shown in the brightest colour."""
+    bg = np.asarray(nib.load(str(background_file)).dataobj, dtype=np.float32)
+    bg_values = bg[bg > 0]
+    lo, hi = np.percentile(bg_values, [2, 99.5]) if bg_values.size else (0.0, 1.0)
+    return [str(background_file), "-dr", f"{lo:g}", f"{hi:g}",
+            str(map_file), "-n", "PSC (%)", "-cm", "brain_colours_blackbdy"] + (
+        ["-ll", "-dr", "0", f"{vmax:g}", "-cr", "0.0001", "1e6"] if vmin is None else ["-dr", f"{vmin:g}", f"{vmax:g}"])
+
+
+def add_lr_labels(png, grid_width, title="", strip=44):
+    """Strip above the figure with L (left edge) and R (right edge of the slice grid), neurological orientation, and a title."""
+    from PIL import Image as PILImage, ImageDraw, ImageFont
+    image = PILImage.open(png).convert("RGB")
+    out = PILImage.new("RGB", (image.width, image.height + strip), (0, 0, 0))
+    out.paste(image, (0, strip))
+    draw = ImageDraw.Draw(out)
+    try:
+        font = ImageFont.load_default(size=30)
+        small = ImageFont.load_default(size=18)
+    except TypeError:  # Pillow < 10.1
+        font = small = ImageFont.load_default()
+    draw.text((12, strip // 2), "L", fill=(255, 255, 255), font=font, anchor="lm")
+    draw.text((grid_width - 12, strip // 2), "R", fill=(255, 255, 255), font=font, anchor="rm")
+    text = (title + "   |   " if title else "") + "neurological orientation: left hemisphere on the left of every slice"
+    draw.text((grid_width // 2, strip // 2), text, fill=(180, 180, 180), font=small, anchor="mm")
+    out.save(png)
+
+
+def render_scm_figure(background_file, map_file, out_png, vmin, vmax, slice_axis=1, n_cols=6, width=1800, title="") -> Path | None:
+    """Lightbox figure (`fsleyes render`, neurological orientation) of `map_file` on `background_file`, as in mol_fMRI_v5.8: every
+    slice along `slice_axis` (coronal) that has a positive value, plus neighbouring slices, colour bar on the right, L/R strip on top.
+    Returns the PNG path, or None if the map is empty or fsleyes failed."""
+    img = nib.load(str(map_file))
+    data = np.asarray(img.dataobj, dtype=np.float32).squeeze()
+    slices = np.where((data > 0).any(axis=tuple(i for i in range(3) if i != slice_axis)))[0]
+    if len(slices) == 0:
+        print(f"[NOTE] {Path(map_file).name} has no positive voxel: no figure.")
+        return None
+    first, last = max(int(slices.min()) - 1, 0), min(int(slices.max()) + 1, data.shape[slice_axis] - 1)
+    n_slices = last - first + 1
+    n_cols = min(n_cols, n_slices)
+    n_rows = int(np.ceil(n_slices / n_cols))
+    # fill the last row with the neighbouring slices (fsleyes would otherwise add panels of its own)
+    total = min(n_rows * n_cols, data.shape[slice_axis])
+    first = max(0, first - (total - n_slices) // 2)
+    last = min(data.shape[slice_axis] - 1, first + total - 1)
+    first = max(0, last - total + 1)
+    n_rows = int(np.ceil((last - first + 1) / n_cols))
+    zooms = img.header.get_zooms()[:3]
+    across, up = [i for i in range(3) if i != slice_axis]
+    aspect = data.shape[up] * zooms[up] / (data.shape[across] * zooms[across])
+    height = int(n_rows * width / n_cols * aspect) + 60
+    cmd = ["fsleyes", "render", "--outfile", str(out_png), "--scene", "lightbox", "--neuroOrientation", "--zaxis", str(slice_axis), "--asVoxels",
+           "--zrange", str(first), str(last), "--sliceSpacing", "1", "--ncols", str(n_cols), "--nrows", str(n_rows),
+           "--size", str(width + 150), str(height), "--bgColour", "0", "0", "0", "--hideCursor",
+           "--showColourBar", "--colourBarLocation", "right", "--labelSize", "14"] + scm_display_args(background_file, map_file, vmin, vmax)
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0 or not Path(out_png).exists():
+        print(f"[WARN] fsleyes render failed for {Path(map_file).name}: {result.stderr.strip()[-300:]}")
+        return None
+    add_lr_labels(out_png, width, title)
+    return Path(out_png)
+
+
+def map_figures(out_dir: Path, vmin: float | None = None, vmax: float | None = None, show: bool = True) -> tuple[list[Path], str]:
+    """Figures of the group mean maps on the reference structural image, laid out as in mol_fMRI_v5.8 (fsleyes lightbox of the coronal
+    slices with data, blackbody, colour bar, L/R), saved in `<out_dir>/figures/<group>_scm_inj_centered.png` and shown in the notebook.
+    One colour scale for all group maps: `vmin` (None = 0, all positive values shown; given: lower values hidden) to `vmax` (None =
+    99th percentile of the positive values of all group maps, rounded up). The difference maps are not drawn (blackbody shows positive
+    values only); they are in the folder as NIfTI. Returns (the PNG files, the colour scale as text)."""
     out_dir = Path(out_dir)
     maps = sorted(p for p in out_dir.glob("*_scm_inj_centered.nii.gz") if "_minus_" not in p.name)
-    struct_file = out_dir / "reference_struct.nii.gz"
+    background = out_dir / "reference_struct.nii.gz"
     if not maps:
-        print("[WARN] No group maps to show.")
-        return
-    under = np.asarray(nib.load(str(struct_file)).dataobj, dtype=np.float32).squeeze() if struct_file.exists() else None
-    low = float(vmin) if vmin is not None else 0.0
-    if vmax is not None:
-        top = float(vmax)
-    else:
-        positive = np.concatenate([d[d > 0] for d in (np.asarray(nib.load(str(p)).dataobj, dtype=np.float32) for p in maps)])
-        top = float(np.ceil(np.percentile(positive, 99))) if positive.size else 1.0
-    if top <= low:
-        raise ValueError(f"The colour max ({top:g}) must be larger than the min ({low:g}).")
-    print(f"Colour scale of the quick look: {low:g} to {top:g} % (values at or below {low:g} are not shown)")
+        print("[WARN] No group maps for figures.")
+        return [], ""
+    if not background.exists():
+        print("[WARN] No reference_struct.nii.gz (no structural image of the reference found): no figures.")
+        return [], ""
+    if vmax is None:
+        positive = np.concatenate([d[np.isfinite(d) & (d > 0)] for d in (np.asarray(nib.load(str(p)).dataobj, dtype=np.float32) for p in maps)])
+        vmax = max(1.0, float(np.ceil(np.percentile(positive, 99)))) if positive.size else 1.0
+    if vmin is not None and vmin >= vmax:
+        raise ValueError(f"Colour scale: min ({vmin:g}) must be below max ({vmax:g}).")
+    scale = f"{'0 (automatic, all positive values shown)' if vmin is None else f'{vmin:g} (lower values hidden)'} to {vmax:g} %"
+    if show:
+        print(f"Colour scale: {scale}")
+    fig_dir = out_dir / "figures"
+    fig_dir.mkdir(exist_ok=True)
+    pngs = []
     for path in maps:
-        img = nib.load(str(path))
-        data = np.asarray(img.dataobj, dtype=np.float32).squeeze()
-        slice_axis = int(np.argmax(img.header.get_zooms()[:3]))
-        with_data = np.where(np.moveaxis(data, slice_axis, 0).reshape(data.shape[slice_axis], -1).any(axis=1))[0]
-        if not len(with_data):
-            continue
-        shown = np.unique(np.linspace(with_data.min(), with_data.max(), min(n_slices, len(with_data))).round().astype(int))
-        fig, axes = plt.subplots(1, len(shown), figsize=(2.2 * len(shown), 2.6), squeeze=False)
-        for ax, k in zip(axes[0], shown):
-            m = np.take(data, k, axis=slice_axis).T
-            if under is not None and under.shape == data.shape:
-                ax.imshow(np.take(under, k, axis=slice_axis).T, cmap="gray", origin="lower",
-                          vmax=np.percentile(under[under > 0], 99.5) if (under > 0).any() else None)
-            ax.imshow(np.ma.masked_less_equal(m, low), cmap="afmhot", origin="lower", vmin=low, vmax=top)
-            ax.set_title(f"slice {k}", fontsize=8)
-            ax.axis("off")
-        fig.suptitle(f"{path.name} ({low:g}-{top:g} %; L/R as in the reference)", fontsize=10)
-        fig.tight_layout()
-        plt.show()
+        name = path.name.replace("_scm_inj_centered.nii.gz", "")
+        slice_axis = int(np.argmax(nib.load(str(path)).header.get_zooms()[:3]))
+        png = render_scm_figure(background, path, fig_dir / f"{name}_scm_inj_centered.png", vmin, vmax, slice_axis=slice_axis,
+                                title=f"{name}: group mean, centred on the injection site")
+        if png:
+            pngs.append(png)
+            if show:
+                print(f"[OK] {png}")
+                from IPython.display import Image, display
+                display(Image(filename=str(png)))
+    return pngs, scale

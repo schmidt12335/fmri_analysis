@@ -216,5 +216,3 @@ plot_slice_stack_last.json
 # Results (subject plots) are not part of the code
 subject_timeseries_plots/
 
-# last entries of the group analysis notebook (per user)
-group_analysis_last_settings.json

@@ -120,13 +120,14 @@ AnalysedData/<...>/<subject ID>/
 
 | Script | Purpose |
 |---|---|
+| `mol_fMRI_group_analysis_v1.0.py` | **Group analysis (stable, v1.0)**, settings at the top of the script (empty folders = dialogs). *Time courses*: mean PSC time courses of one or more experimental groups against a control (+/- SEM, injection shaded), per-subject signal change (signal window - baseline window, in seconds) with Welch's t-test and a bar plot; one folder per group with the `PSC_time_series_*.txt` files. Uses the TR in each file (written by v5.8 from 2026-12-03 on; set `"tr"` of the group for older files, default 1 s), so EPI and SORDINO can be combined. *Maps*: signal change maps centred on the injection site (one sub-folder per subject with the map, the structural image and the injection site: a drawn `inj_roi.nii.gz`, drawn in fsleyes if missing, or the notebook ROI with `INJECTION_SITE = "roi"`), group mean per voxel over the subjects with data there, coverage map, difference to the control, optional rigid step into a template. Saves figures (PNG/SVG), CSV/text tables and NIfTI maps |
 | `scripts/nifti_to_mp4.py` | Movie of the time series of one slice of a 4D NIfTI file |
 | `plot_slice_stack.py` | 3D figures of maps in atlas space, built like the 3D viewer of [deConfUSIon](https://github.com/SonerCgu/deConfUSIon): slice stack (slabs of the atlas as tiles side by side), volume rendering and surface rendering, black background, blackbody colours. Mouse maps are shown on the Allen CCFv3 template (found automatically). PNG, interactive viewer you can rotate with the mouse, and rotating MP4. Needs `pyvista` and `imageio-ffmpeg`. Run without arguments for a form; command line e.g. `python plot_slice_stack.py map.nii.gz out.png --view volume --movie out.mp4`; use `--projection max` for small or sparse effects |
 | `tools/build_allen_atlas.py` | Builds the mouse atlas files once (Allen regions on the DevCCF MRI template, see *Atlases* above) |
 | `scripts/roi_atlas_analysis.py` | Time courses of every region of a multi-label atlas |
 | `mol_fMRI_distortion_correction_rp.py` | EPI distortion correction (FSL topup), used by the notebooks |
 
-Group-level analysis scripts and FC-QC scripts (in [scripts/](scripts)) are being cleaned up and are not documented yet.
+The older group-level scripts (the project-specific `scripts/*group_analysis*.py`, replaced by `mol_fMRI_group_analysis_v1.0.py`) and the FC-QC scripts in [scripts/](scripts) are being cleaned up and are not documented yet.
 
 ## Contributing
 

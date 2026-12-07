@@ -203,6 +203,7 @@ class Settings:
     test: str = "auto"                           # "auto" (paired if the groups are the same animals), "welch", "paired"
     plot_difference: bool = True
     show_analysis_windows: bool = False
+    show_single_traces: bool = False             # also draw every animal's time course (thin, labelled with the animal)
     save: bool = True
     # maps
     map_kind: str = "auto"                       # "auto" (despeckled, else cleaned, else unmasked) or one of MAP_FILES
@@ -368,6 +369,15 @@ def compare_timecourses(cfg: Settings, group: TimecourseGroup, control: Timecour
     minutes = time_s / 60
 
     fig, ax = plt.subplots(figsize=(10, 6))
+    trace_labels = []  # (end value, text, colour) of the single-animal traces, placed after the axis range is known
+    if cfg.show_single_traces:
+        # every animal's time course, smoothed like the means, thin and light in its group's colour; label at the right end
+        for g, color in ((group, group_color), (control, control_color)):
+            for e, trace in zip(g.entries, g.data):
+                shown = uniform_filter1d(trace, size=size, mode="nearest") if size > 1 else trace
+                ax.plot(minutes, shown, color=color, linewidth=0.9, alpha=0.45, zorder=5)
+                trace_labels.append((float(shown[-1]), f"{e.animal_id} {e.side[:1].upper()}".strip(), color))
+        ax.set_xlim(right=minutes[-1] * 1.07)  # room for the labels
     ax.plot(minutes, plot_g, label=group.name, color=group_color, linewidth=2, zorder=10)
     ax.plot(minutes, plot_c, label=control.name, color=control_color, linewidth=2, zorder=10)
     ax.fill_between(minutes, plot_g - plot_sem_g, plot_g + plot_sem_g, color=group_color, alpha=0.2, zorder=9)
@@ -381,6 +391,16 @@ def compare_timecourses(cfg: Settings, group: TimecourseGroup, control: Timecour
         ax.axvspan(start / 60, end / 60, color=color, alpha=0.18 if text == "Injection" else 0.10, zorder=1)
         ax.text((start + end) / 120, 0.01, text, transform=ax.get_xaxis_transform(), ha="center", va="bottom", fontsize=8, fontweight="bold")
     ax.axhline(0, color="black", linewidth=0.8)
+    if trace_labels:
+        # labels at the end of the traces, pushed apart where traces end at nearly the same value
+        y_low, y_high = ax.get_ylim()
+        gap = 0.035 * (y_high - y_low)
+        placed = []
+        for y, text, color in sorted(trace_labels):
+            y_text = max(y, placed[-1] + gap) if placed else y
+            placed.append(y_text)
+            ax.annotate(text, (minutes[-1], y), xytext=(minutes[-1] + 0.01 * (minutes[-1] - minutes[0]), y_text), textcoords="data",
+                        fontsize=7, color=color, va="center", ha="left", annotation_clip=False)
     ax.set_xlabel("Time [min]", fontweight="bold")
     ax.set_ylabel("Signal Change [%]", fontweight="bold")
     legend = ax.legend(loc="upper left", ncol=1)
@@ -420,7 +440,8 @@ def compare_timecourses(cfg: Settings, group: TimecourseGroup, control: Timecour
         out_dir = cfg.out_dir / "timecourses"
         out_dir.mkdir(parents=True, exist_ok=True)
         stem = f"{safe_name(group.name)}_vs_{safe_name(control.name)}"
-        for figure, name in ((fig, f"group_analysis{'' if cfg.plot_difference else '_no_diff'}"), (fig_bar, "signal_change_bar")):
+        name_tc = f"group_analysis{'' if cfg.plot_difference else '_no_diff'}{'_single_animals' if cfg.show_single_traces else ''}"
+        for figure, name in ((fig, name_tc), (fig_bar, "signal_change_bar")):
             for ext in ("png", "svg"):
                 figure.savefig(out_dir / f"{stem}_{name}.{ext}", dpi=300)
         with open(out_dir / f"{stem}_signal_changes.csv", "w", newline="") as f:
